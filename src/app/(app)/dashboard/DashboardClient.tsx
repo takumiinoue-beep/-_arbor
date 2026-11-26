@@ -803,15 +803,19 @@ function BigProgress({
   title,
   targetLabel,
   acquiredLabel,
+  futureLabel,
   target,
   acquired,
+  future,
   format,
 }: {
   title: string;
   targetLabel: string;
   acquiredLabel: string;
+  futureLabel: string;
   target: number;
-  acquired: number;
+  acquired: number; // 当月獲得（計上月がこの月）
+  future: number; // 来月以降の獲得（この月に登録し、計上月が来月以降）
   format: (n: number) => string;
 }) {
   const ratio = target > 0 ? (acquired / target) * 100 : null;
@@ -820,7 +824,7 @@ function BigProgress({
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-5">
       <p className="mb-3 text-sm font-semibold text-slate-500">{title}</p>
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-3 gap-4">
         <div>
           <p className="text-xs text-slate-400">{targetLabel}</p>
           <p className="mt-1 text-3xl font-bold tracking-tight text-slate-900">{format(target)}</p>
@@ -828,6 +832,10 @@ function BigProgress({
         <div>
           <p className="text-xs text-slate-400">{acquiredLabel}</p>
           <p className="mt-1 text-3xl font-bold tracking-tight text-sky-700">{format(acquired)}</p>
+        </div>
+        <div>
+          <p className="text-xs text-slate-400">{futureLabel}</p>
+          <p className="mt-1 text-3xl font-bold tracking-tight text-amber-600">{format(future)}</p>
         </div>
       </div>
       <div className="mt-4 flex items-center gap-4">
@@ -847,6 +855,7 @@ function BigProgress({
           : done
             ? `目標を達成しています（+${format(-remaining)}）`
             : `目標まで あと ${format(remaining)}`}
+        （進捗率は当月獲得で計算し、来月以降の獲得は含みません）
       </p>
     </div>
   );
@@ -1021,6 +1030,21 @@ export function DashboardClient({
     [cells]
   );
 
+  // 来月以降の獲得：この月に登録した獲得のうち、計上月が来月以降のもの（来月のアポなど）。
+  // 「全て」のときは、登録した月より後の月に計上する獲得すべて
+  const futureTotals = useMemo(() => {
+    let qty = 0;
+    let amount = 0;
+    for (const a of acquisitions) {
+      const registered = a.acquired_date.slice(0, 7);
+      if (monthTab !== "all" && registered !== monthTab) continue;
+      if (acquisitionMonth(a) <= registered) continue;
+      qty += a.quantity;
+      amount += a.quantity * priceInclusive(a.unit_price, a.unit_price_incl);
+    }
+    return { qty, amount };
+  }, [acquisitions, monthTab]);
+
   const monthText = (m: string) =>
     spansMultipleYears ? `${m.slice(0, 4)}年${Number(m.slice(5, 7))}月` : `${Number(m.slice(5, 7))}月`;
   const topHeader = view === "op" ? "担当者" : "案件";
@@ -1081,17 +1105,21 @@ export function DashboardClient({
         <BigProgress
           title="会社全体（件数）"
           targetLabel="目標件数"
-          acquiredLabel="現在の獲得件数"
+          acquiredLabel="当月獲得"
+          futureLabel="来月以降の獲得"
           target={totals.target}
           acquired={totals.acquiredQty}
+          future={futureTotals.qty}
           format={qtyText}
         />
         <BigProgress
           title="会社全体（金額・税込）"
           targetLabel="目標金額"
-          acquiredLabel="現在の獲得金額"
+          acquiredLabel="当月獲得"
+          futureLabel="来月以降の獲得"
           target={totals.targetAmount}
           acquired={totals.acquiredAmount}
+          future={futureTotals.amount}
           format={formatCurrency}
         />
       </div>
