@@ -29,8 +29,10 @@ export async function updateSession(request: NextRequest) {
   const user = data?.claims ?? null;
 
   const isAuthRoute = request.nextUrl.pathname.startsWith("/login");
+  // 別のWebアプリからの自動ログイン（トークンで本人確認するので、ログイン前でも開ける）
+  const isEmbedSso = request.nextUrl.pathname === "/embed/sso";
 
-  if (!user && !isAuthRoute) {
+  if (!user && !isAuthRoute && !isEmbedSso) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     return NextResponse.redirect(url);

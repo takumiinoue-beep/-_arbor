@@ -119,3 +119,40 @@ http://localhost:3000 にアクセスし、作成した管理者アカウント�
 - 既存Excel等からのデータ移行（今回は対象外）
 - 予算未達アラート等の通知機能（今回は対象外）
 - スマートフォン・タブレット対応のレイアウト最適化
+
+## 別のWebアプリへの埋め込み（OP本人が、そのまま入力する）
+
+このアプリのダッシュボードを、別のWebアプリのページに iframe で埋め込み、ログイン済みのOPが自分の案件獲得を登録できます。
+OPのログインは、別アプリの側で本人確認した結果（メールアドレス）を、署名つきのトークンで渡す方式です。
+
+前提：**このアプリと別アプリを、同じ会社ドメイン配下**（例：`sales.example.jp` と `app.example.jp`）に置く。別ドメインだと、ブラウザがログイン用のCookieを止めて、埋め込みの中でログインできない人が出ます。
+
+### このアプリ側（Vercelの環境変数）
+| 名前 | 内容 |
+|---|---|
+| `EMBED_SSO_SECRET` | 署名の鍵（32文字以上のランダムな文字列）。別アプリ側にも**同じ値**を持たせる。外に出さない |
+| `EMBED_ALLOWED_ORIGINS` | 埋め込みを許可する別アプリのアドレス（例：`https://app.example.jp`）。スペースかカンマで複数指定できる。未設定だと、他のサイトへの埋め込みは許可しない |
+
+### 別アプリ側（サーバー側で、ログイン中のOPごとに埋め込み用のアドレスを作る）
+OPのメールアドレスは、このアプリのログイン用メールアドレスと**同じ**にしておく。トークンは、ページを開くたびに作り直す（有効期間は最長10分）。鍵はブラウザに出さない。
+
+```js
+import { createHmac } from "node:crypto";
+
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+
+export function dashboardEmbedUrl(opEmail) {
+  const now = Math.floor(Date.now() / 1000);
+  const head = b64({ alg: "HS256", typ: "JWT" });
+  const body = b64({ email: opEmail, aud: "arbor-sales-embed", iat: now, exp: now + 300 });
+  const sig = createHmac("sha256", process.env.EMBED_SSO_SECRET).update(`${head}.${body}`).digest("base64url");
+  return `https://sales.example.jp/embed/sso?token=${head}.${body}.${sig}`;
+}
+// <iframe src={dashboardEmbedUrl(email)} style="width:100%;height:100vh;border:0" />
+```
+
+### 仕組みと注意
+- `/embed/sso` がトークンを確認し、そのメールアドレスのOPとしてログインさせて、`/embed/dashboard`（メニューなしのダッシュボード）へ移す。
+- **管理者のアカウントは、この方法ではログインできない**（鍵が漏れても、管理者になりすませないようにするため）。管理者は、通常のログインを使う。
+- OP本人は、**自分の案件獲得だけ**登録できる。修正・削除、有効入力、単価の反映は管理者のみ。
+- このアプリの画面は、`EMBED_ALLOWED_ORIGINS` 以外のサイトに埋め込めない（`frame-ancestors`）。

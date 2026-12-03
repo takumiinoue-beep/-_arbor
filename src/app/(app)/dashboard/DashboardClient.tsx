@@ -1150,7 +1150,13 @@ export function DashboardClient({
               有効入力
             </button>
           )}
-          <AcquisitionButton projects={projects} staffList={staffList} currentUserId={currentUserId} progress={progress} />
+          <AcquisitionButton
+            projects={projects}
+            // 管理者は誰のOPの獲得も登録できる。OP本人は、自分の分だけ
+            staffList={isAdmin ? staffList : staffList.filter((s) => s.id === currentUserId)}
+            currentUserId={currentUserId}
+            progress={progress}
+          />
         </div>
       </div>
 

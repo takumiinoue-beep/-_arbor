@@ -107,6 +107,11 @@ export async function createAcquisition(
   const parsed = parseAcquisitionRows(rowsRaw, acquiredDate);
   if (!parsed.ok) return { error: parsed.error };
 
+  // OP本人（管理者以外）は、自分の獲得だけ登録できる
+  if (profile.role !== "admin" && parsed.value.some((r) => r.staff_id !== profile.id)) {
+    return { error: "自分以外のOPの獲得は登録できません。" };
+  }
+
   const supabase = await createClient();
   const { error } = await supabase.rpc("create_acquisitions_batch", {
     p_acquired_date: acquiredDate,

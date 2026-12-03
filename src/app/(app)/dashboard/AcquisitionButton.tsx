@@ -387,13 +387,15 @@ export function AcquisitionButton({
             </div>
           ))}
 
-          <button
-            type="button"
-            onClick={addBlock}
-            className="self-start rounded-md border border-dashed border-slate-300 px-3 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-50"
-          >
-            ＋ 別のOPを追加（まとめて登録）
-          </button>
+          {staffList.length > 1 && (
+            <button
+              type="button"
+              onClick={addBlock}
+              className="self-start rounded-md border border-dashed border-slate-300 px-3 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-50"
+            >
+              ＋ 別のOPを追加（まとめて登録）
+            </button>
+          )}
 
           <div className="rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-600">
             合計金額（税込）：
