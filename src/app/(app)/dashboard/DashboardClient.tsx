@@ -4,7 +4,7 @@ import { Fragment, useMemo, useState, useTransition } from "react";
 import type { Acquisition, Profile, ProjectAssignment } from "@/types/database";
 import { formatCurrency } from "@/lib/format";
 import { Progress } from "@/components/common/Progress";
-import { createRateResolver, defaultUnitPriceIncl, latestByName } from "@/lib/projects";
+import { defaultUnitPriceIncl, latestByName } from "@/lib/projects";
 import { priceInclusive } from "@/lib/tax";
 import { acquisitionMonth, confirmedLines, type ConfirmedData, type ConfirmedLine } from "@/lib/sales";
 import { AcquisitionButton, type AcquisitionProject } from "./AcquisitionButton";
@@ -72,7 +72,6 @@ type Cell = {
   confirmedQty: number;
   confirmedAmount: number;
   expected: number; // 見込請求額（税込）＝設定件数×税込単価×有効率
-  billed: number; // 請求額（税込）＝獲得金額（税込）×有効率
 };
 
 // 表示の切り替え：OPごと（OP→案件）／案件ごと（案件→OP）
@@ -89,7 +88,6 @@ type Group = {
   confirmedQty: number;
   confirmedAmount: number;
   expected: number;
-  billed: number;
 };
 
 const sum = <T,>(list: T[], f: (r: T) => number) => list.reduce((acc, r) => acc + f(r), 0);
@@ -104,9 +102,8 @@ function buildCells(args: {
   staffName: Map<string, string>;
   lines: ConfirmedLine[]; // OPごとに按分した有効件数
   defaultPriceByName: Map<string, number>; // 案件名 → デフォルトの税込単価
-  rateOf: (month: string, staffId: string, projectId: string) => number; // 有効率（%）
 }): Cell[] {
-  const { acquisitions, assignments, nameById, staffName, lines, defaultPriceByName, rateOf } = args;
+  const { acquisitions, assignments, nameById, staffName, lines, defaultPriceByName } = args;
   const confirmedBy = new Map(
     lines.map((l) => [`${l.month}|${l.staffId}|${l.projectName}|${l.unitPrice}`, l.quantity])
   );
@@ -129,7 +126,6 @@ function buildCells(args: {
         confirmedQty: 0,
         confirmedAmount: 0,
         expected: 0,
-        billed: 0,
       };
       cells.set(key, cell);
     }
@@ -171,8 +167,6 @@ function buildCells(args: {
     }
     leaf.acquiredQty += a.quantity;
     leaf.acquiredAmount += a.quantity * priceInclusive(a.unit_price, a.unit_price_incl);
-    cell.billed +=
-      (a.quantity * priceInclusive(a.unit_price, a.unit_price_incl) * rateOf(month, a.staff_id, a.project_id)) / 100;
     leaf.entries.push({
       id: a.id,
       acquiredDate: a.acquired_date,
@@ -193,7 +187,6 @@ function buildCells(args: {
     cell.acquiredAmount = sum(cell.leaves, (l) => l.acquiredAmount);
     cell.confirmedQty = sum(cell.leaves, (l) => l.confirmedQty);
     cell.confirmedAmount = sum(cell.leaves, (l) => l.confirmedAmount);
-    cell.billed = Math.round(cell.billed);
   }
 
   return Array.from(cells.values());
@@ -299,7 +292,6 @@ function groupCells(cells: Cell[], view: View, rankOf: (staffId: string) => numb
     confirmedQty: sum(list, (c) => c.confirmedQty),
     confirmedAmount: sum(list, (c) => c.confirmedAmount),
     expected: sum(list, (c) => c.expected),
-    billed: sum(list, (c) => c.billed),
   })).sort((a, b) =>
     // OPごとの表示では、OPはメンバー番号の小さい順
     view === "op"
@@ -967,13 +959,9 @@ export function DashboardClient({
     );
   }, [filteredAcquisitions, lines]);
 
-  // 有効率（%）：その月・OPの案件設定にあればそれ、無ければ案件一覧の有効率
-  const rateOf = useMemo(() => createRateResolver(projects, assignments), [projects, assignments]);
-
   const cells = useMemo(
     () =>
       buildCells({
-        rateOf,
         acquisitions: filteredAcquisitions,
         assignments: filteredAssignments,
         nameById,
@@ -981,7 +969,7 @@ export function DashboardClient({
         lines,
         defaultPriceByName,
       }),
-    [filteredAcquisitions, filteredAssignments, nameById, staffName, lines, defaultPriceByName, rateOf]
+    [filteredAcquisitions, filteredAssignments, nameById, staffName, lines, defaultPriceByName]
   );
   // メンバー番号の小さい順（staffList はその順で渡される）
   const rankOf = useMemo(() => {
@@ -1025,7 +1013,6 @@ export function DashboardClient({
       confirmedQty: sum(cells, (c) => c.confirmedQty),
       confirmedAmount: sum(cells, (c) => c.confirmedAmount),
       expected: sum(cells, (c) => c.expected),
-      billed: sum(cells, (c) => c.billed),
     }),
     [cells]
   );
@@ -1050,7 +1037,7 @@ export function DashboardClient({
   const topHeader = view === "op" ? "担当者" : "案件";
   const topKind = view === "op" ? "OP" : "案件";
   const midLabel = (c: Cell) => (view === "op" ? c.projectName : c.opName);
-  const COLS = 11;
+  const COLS = 10;
 
   return (
     <div className="flex flex-col gap-6">
@@ -1169,7 +1156,7 @@ export function DashboardClient({
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
         {/* 列の幅を固定して、行を開いても列の位置がずれないようにする（左の名前の列が、余った幅を使う） */}
-        <table className="w-full min-w-[1400px] table-fixed divide-y divide-slate-200 text-sm">
+        <table className="w-full min-w-[1260px] table-fixed divide-y divide-slate-200 text-sm">
           <colgroup>
             <col />
             <col style={{ width: 70 }} />
@@ -1178,9 +1165,8 @@ export function DashboardClient({
             <col style={{ width: 90 }} />
             <col style={{ width: 150 }} />
             <col style={{ width: 130 }} />
-            <col style={{ width: 90 }} />
-            <col style={{ width: 130 }} />
             <col style={{ width: 160 }} />
+            <col style={{ width: 90 }} />
             <col style={{ width: 140 }} />
           </colgroup>
           <thead className="bg-slate-50">
@@ -1192,10 +1178,9 @@ export function DashboardClient({
               <th className="px-3 py-2 text-right font-medium text-slate-500">獲得件数</th>
               <th className="px-3 py-2 text-right font-medium text-slate-500">進捗率</th>
               <th className="px-3 py-2 text-right font-medium text-slate-500">獲得金額（税込）</th>
+              <th className="px-3 py-2 text-right font-medium text-slate-500">見込請求額（税込）</th>
               <th className="px-3 py-2 text-right font-medium text-slate-500">有効件数</th>
               <th className="px-3 py-2 text-right font-medium text-slate-500">確定金額（税込）</th>
-              <th className="px-3 py-2 text-right font-medium text-slate-500">見込請求額（税込）</th>
-              <th className="px-3 py-2 text-right font-medium text-slate-500">請求額（税込）</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -1222,10 +1207,9 @@ export function DashboardClient({
                     <Progress acquired={group.acquiredQty} target={group.target} />
                   </td>
                   <td className="px-3 py-2 text-right">{formatCurrency(group.acquiredAmount)}</td>
+                  <td className="px-3 py-2 text-right">{formatCurrency(group.expected)}</td>
                   <td className="px-3 py-2 text-right">{qtyText(group.confirmedQty)}</td>
                   <td className="px-3 py-2 text-right">{formatCurrency(Math.round(group.confirmedAmount))}</td>
-                  <td className="px-3 py-2 text-right">{formatCurrency(group.expected)}</td>
-                  <td className="px-3 py-2 text-right">{formatCurrency(group.billed)}</td>
                 </tr>
                 {open && group.cells.map((cell) => {
                   const cellKey = `${group.key}|${cell.key}`;
@@ -1265,12 +1249,11 @@ export function DashboardClient({
                           <Progress acquired={cell.acquiredQty} target={cell.target} />
                         </td>
                         <td className="px-3 py-2 text-right text-slate-700">{formatCurrency(cell.acquiredAmount)}</td>
+                        <td className="px-3 py-2 text-right text-slate-700">{formatCurrency(cell.expected)}</td>
                         <td className="px-3 py-2 text-right text-slate-700">{qtyText(cell.confirmedQty)}</td>
                         <td className="px-3 py-2 text-right font-medium text-slate-900">
                           {formatCurrency(Math.round(cell.confirmedAmount))}
                         </td>
-                        <td className="px-3 py-2 text-right text-slate-700">{formatCurrency(cell.expected)}</td>
-                        <td className="px-3 py-2 text-right text-slate-700">{formatCurrency(cell.billed)}</td>
                       </tr>
                       {expanded.has(cellKey) &&
                         cell.leaves.map((leaf) => {
@@ -1289,13 +1272,13 @@ export function DashboardClient({
                                 <td className="px-3 py-1.5 text-right text-slate-600">
                                   {formatCurrency(leaf.acquiredAmount)}
                                 </td>
+                                <td className="px-3 py-1.5" />
                                 <td className="px-3 py-1.5 text-right text-slate-600">
                                   {qtyText(leaf.confirmedQty)}
                                 </td>
                                 <td className="px-3 py-1.5 text-right font-medium text-slate-800">
                                   {formatCurrency(Math.round(leaf.confirmedAmount))}
                                 </td>
-                                <td className="px-3 py-1.5" colSpan={2} />
                               </tr>
                             </Fragment>
                           );
@@ -1326,10 +1309,9 @@ export function DashboardClient({
                   <Progress acquired={totals.acquiredQty} target={totals.target} />
                 </td>
                 <td className="px-3 py-2 text-right">{formatCurrency(totals.acquiredAmount)}</td>
+                <td className="px-3 py-2 text-right">{formatCurrency(totals.expected)}</td>
                 <td className="px-3 py-2 text-right">{qtyText(totals.confirmedQty)}</td>
                 <td className="px-3 py-2 text-right">{formatCurrency(Math.round(totals.confirmedAmount))}</td>
-                <td className="px-3 py-2 text-right">{formatCurrency(totals.expected)}</td>
-                <td className="px-3 py-2 text-right">{formatCurrency(totals.billed)}</td>
               </tr>
             </tfoot>
           )}
@@ -1337,7 +1319,7 @@ export function DashboardClient({
       </div>
       <p className="-mt-3 text-xs text-slate-400">
         {topKind}ごとにまとめています。設定件数は「案件設定」で決めた件数、設定金額＝設定件数×案件のデフォルトの税込単価、獲得金額・確定金額は税込、獲得件数は案件獲得の登録の合計です。進捗率＝獲得件数÷設定件数です。有効件数は、「有効入力」ボタンでOPごと・案件×単価ごとに入力します（管理者のみ）。確定金額＝有効件数×税込の単価です。
-        担当者（案件ごとの表示では案件）の行を押すと、内訳が開きます。内訳の行の▶を押すと単価ごとの件数が見えます。見込請求額＝設定件数×税込単価×有効率、請求額＝獲得金額（税込）×有効率です。獲得件数にカーソルを当てると、登録日ごとの件数が表示されます。
+        担当者（案件ごとの表示では案件）の行を押すと、内訳が開きます。内訳の行の▶を押すと単価ごとの件数が見えます。見込請求額＝設定件数×税込単価×有効率です。獲得件数にカーソルを当てると、登録日ごとの件数が表示されます。
       </p>
 
       <div className="rounded-lg border border-slate-200 bg-white p-4">
