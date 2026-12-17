@@ -21,7 +21,8 @@ export type AcquisitionProject = Pick<Project, "id" | "name" | "start_date" | "s
 // 単価条件ごとの件数。同じ案件で単価が違う獲得を、1つの案件の中でまとめて入力できる
 const DEFAULT_CONDITION = "default"; // 料金表に当てはまらないときの、デフォルトの単価
 type Line = {
-  condition: string; // 料金表の行のID、または DEFAULT_CONDITION。空なら未選択
+  position: string; // 選んだ役職。デフォルトの単価を選んだときは DEFAULT_CONDITION。空なら未選択
+  condition: string; // 料金表の行のID（役職と従業員数の範囲で決まる）、または DEFAULT_CONDITION。空なら未選択
   quantity: string;
 };
 
@@ -38,10 +39,10 @@ let blockSeq = 0;
 const makeBlock = (staffId: string): Block => ({
   id: ++blockSeq,
   staffId,
-  rows: [{ projectName: "", targetMonth: "", lines: [{ condition: "", quantity: "1" }] }],
+  rows: [{ projectName: "", targetMonth: "", lines: [{ position: "", condition: "", quantity: "1" }] }],
 });
 
-const emptyLine: Line = { condition: "", quantity: "1" };
+const emptyLine: Line = { position: "", condition: "", quantity: "1" };
 const emptyRow: Row = { projectName: "", targetMonth: "", lines: [{ ...emptyLine }] };
 
 const rangeLabel = (r: { employee_min: number; employee_max: number | null }) =>
@@ -125,7 +126,7 @@ export function AcquisitionButton({
         rows[idx] = { ...rows[idx], [field]: value };
         // 案件を変えたら、単価条件は選び直す（件数は、1行目のものを引き継ぐ）
         if (field === "projectName") {
-          rows[idx].lines = [{ condition: "", quantity: rows[idx].lines[0]?.quantity ?? "1" }];
+          rows[idx].lines = [{ position: "", condition: "", quantity: rows[idx].lines[0]?.quantity ?? "1" }];
         }
         return { ...b, rows };
       })
@@ -223,7 +224,9 @@ export function AcquisitionButton({
       };
     });
     const totalQuantity = lines.reduce((sum, l) => sum + (l.quantityValid ? l.quantityNum : 0), 0);
-    return { month, project, hasRates, rates, defaultIncl, lines, totalQuantity };
+    // 料金表にある役職（料金表に出てくる順）
+    const positions = Array.from(new Set(rates.map((rt) => rt.position)));
+    return { month, project, hasRates, rates, positions, defaultIncl, lines, totalQuantity };
   }
 
   const resolvedBlocks = blocks.map((b) => ({ block: b, rows: b.rows.map(resolveRow) }));
@@ -380,29 +383,83 @@ export function AcquisitionButton({
                           // 同じ案件の中で、すでに選んだ単価条件は、他の行では選べないようにする
                           const taken = new Set(row.lines.filter((_, i) => i !== lineIdx).map((l) => l.condition));
                           return (
-                            <div key={lineIdx} className="flex flex-col gap-1">
-                              <div className="flex items-center gap-2">
+                            <div key={lineIdx} className="flex flex-col gap-1 rounded-md border border-slate-200 bg-slate-50/50 p-2">
+                              <div className="flex items-start gap-2">
                                 {resolved.hasRates ? (
-                                  <select
-                                    required
-                                    value={line.condition}
-                                    onChange={(e) => updateLine(block.id, idx, lineIdx, { condition: e.target.value })}
-                                    className="min-w-0 flex-1 rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-slate-500 focus:outline-none"
-                                  >
-                                    <option value="" disabled>
-                                      単価条件を選択
-                                    </option>
-                                    {resolved.rates.map((rate) => (
-                                      <option key={rate.id} value={rate.id} disabled={taken.has(rate.id)}>
-                                        {rate.position}（{rangeLabel(rate)}）　{formatCurrency(priceInclusive(Number(rate.unit_price), rate.unit_price_incl))}
-                                      </option>
-                                    ))}
-                                    {resolved.defaultIncl > 0 && (
-                                      <option value={DEFAULT_CONDITION} disabled={taken.has(DEFAULT_CONDITION)}>
-                                        デフォルト単価（条件なし）　{formatCurrency(resolved.defaultIncl)}
-                                      </option>
+                                  <div className="flex min-w-0 flex-1 flex-col gap-2">
+                                    <div className="flex flex-col gap-1">
+                                      <span className="text-xs font-medium text-slate-500">役職</span>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {resolved.positions.map((pos) => (
+                                          <button
+                                            key={pos}
+                                            type="button"
+                                            onClick={() => {
+                                              // 従業員数の範囲が1つだけの役職は、そのまま決める
+                                              const ranges = resolved.rates.filter((rt) => rt.position === pos);
+                                              updateLine(block.id, idx, lineIdx, {
+                                                position: pos,
+                                                condition: ranges.length === 1 && !taken.has(ranges[0].id) ? ranges[0].id : "",
+                                              });
+                                            }}
+                                            className={`rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors ${
+                                              line.position === pos
+                                                ? "border-emerald-600 bg-emerald-600 text-white"
+                                                : "border-slate-300 bg-white text-slate-600 hover:border-emerald-400"
+                                            }`}
+                                          >
+                                            {pos}
+                                          </button>
+                                        ))}
+                                        {resolved.defaultIncl > 0 && (
+                                          <button
+                                            type="button"
+                                            disabled={taken.has(DEFAULT_CONDITION)}
+                                            onClick={() =>
+                                              updateLine(block.id, idx, lineIdx, {
+                                                position: DEFAULT_CONDITION,
+                                                condition: DEFAULT_CONDITION,
+                                              })
+                                            }
+                                            className={`rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-40 ${
+                                              line.position === DEFAULT_CONDITION
+                                                ? "border-emerald-600 bg-emerald-600 text-white"
+                                                : "border-slate-300 bg-white text-slate-600 hover:border-emerald-400"
+                                            }`}
+                                          >
+                                            デフォルト単価
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                    {line.position !== "" && line.position !== DEFAULT_CONDITION && (
+                                      <div className="flex flex-col gap-1">
+                                        <span className="text-xs font-medium text-slate-500">従業員数</span>
+                                        <div className="flex flex-wrap gap-1.5">
+                                          {resolved.rates
+                                            .filter((rt) => rt.position === line.position)
+                                            .map((rt) => (
+                                              <button
+                                                key={rt.id}
+                                                type="button"
+                                                disabled={taken.has(rt.id)}
+                                                onClick={() => updateLine(block.id, idx, lineIdx, { condition: rt.id })}
+                                                className={`rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-40 ${
+                                                  line.condition === rt.id
+                                                    ? "border-emerald-600 bg-emerald-600 text-white"
+                                                    : "border-slate-300 bg-white text-slate-600 hover:border-emerald-400"
+                                                }`}
+                                              >
+                                                {rangeLabel(rt)}
+                                                <span className="ml-1.5 text-xs opacity-80">
+                                                  {formatCurrency(priceInclusive(Number(rt.unit_price), rt.unit_price_incl))}
+                                                </span>
+                                              </button>
+                                            ))}
+                                        </div>
+                                      </div>
                                     )}
-                                  </select>
+                                  </div>
                                 ) : (
                                   <p className="min-w-0 flex-1 text-sm text-slate-600">
                                     デフォルト単価　
@@ -420,9 +477,9 @@ export function AcquisitionButton({
                                   aria-label="件数"
                                   value={line.quantity}
                                   onChange={(e) => updateLine(block.id, idx, lineIdx, { quantity: e.target.value })}
-                                  className="w-20 rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-slate-500 focus:outline-none"
+                                  className="mt-5 w-20 rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-slate-500 focus:outline-none"
                                 />
-                                <span className="text-sm text-slate-500">件</span>
+                                <span className="mt-6 text-sm text-slate-500">件</span>
                                 {row.lines.length > 1 && (
                                   <button
                                     type="button"
@@ -434,8 +491,17 @@ export function AcquisitionButton({
                                   </button>
                                 )}
                               </div>
-                              {rl && rl.unitPriceIncl === null && resolved.hasRates && line.condition === "" && (
-                                <p className="text-xs text-slate-400">単価条件を選んでください。</p>
+                              {resolved.hasRates && (
+                                <p className="text-xs text-slate-400">
+                                  確定単価（税込）：
+                                  {rl && rl.unitPriceIncl !== null ? (
+                                    <span className="text-base font-semibold text-emerald-700">
+                                      {formatCurrency(rl.unitPriceIncl)}
+                                    </span>
+                                  ) : (
+                                    <span className="ml-1">役職と従業員数を選んでください</span>
+                                  )}
+                                </p>
                               )}
                               {rl && rl.unitPriceIncl === null && !resolved.hasRates && (
                                 <p className="text-xs text-red-600">
