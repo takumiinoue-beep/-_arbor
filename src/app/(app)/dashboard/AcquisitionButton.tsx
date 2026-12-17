@@ -18,31 +18,34 @@ export type AcquisitionProject = Pick<Project, "id" | "name" | "start_date" | "s
   price_rates?: Pick<PriceRate, "id" | "position" | "employee_min" | "employee_max" | "unit_price" | "unit_price_incl">[];
 };
 
+// 単価条件ごとの件数。同じ案件で単価が違う獲得を、1つの案件の中でまとめて入力できる
+const DEFAULT_CONDITION = "default"; // 料金表に当てはまらないときの、デフォルトの単価
+type Line = {
+  condition: string; // 料金表の行のID、または DEFAULT_CONDITION。空なら未選択
+  quantity: string;
+};
+
 type Row = {
   projectName: string;
   targetMonth: string; // 計上月（空なら日付の月）。来月のアポなどは行ごとに来月を選ぶ
-  position: string;
-  employeeCount: string;
-  quantity: string;
+  lines: Line[];
 };
 
 // OPごとのまとまり。複数のOPの獲得をまとめて1回で登録できる
 type Block = { id: number; staffId: string; rows: Row[] };
 
 let blockSeq = 0;
-const makeBlock = (staffId: string): Block => ({ id: ++blockSeq, staffId, rows: [{ ...emptyRow }] });
+const makeBlock = (staffId: string): Block => ({
+  id: ++blockSeq,
+  staffId,
+  rows: [{ projectName: "", targetMonth: "", lines: [{ condition: "", quantity: "1" }] }],
+});
 
-const emptyRow: Row = { projectName: "", targetMonth: "", position: "", employeeCount: "", quantity: "1" };
+const emptyLine: Line = { condition: "", quantity: "1" };
+const emptyRow: Row = { projectName: "", targetMonth: "", lines: [{ ...emptyLine }] };
 
-function findMatchingRate(project: AcquisitionProject | undefined, position: string, employeeCount: number | null) {
-  if (!project?.price_rates || !position || employeeCount === null || Number.isNaN(employeeCount)) {
-    return undefined;
-  }
-  return project.price_rates.find((r) => {
-    if (r.position !== position) return false;
-    return employeeCount >= r.employee_min && (r.employee_max === null || employeeCount <= r.employee_max);
-  });
-}
+const rangeLabel = (r: { employee_min: number; employee_max: number | null }) =>
+  r.employee_max === null ? `${r.employee_min}人以上` : `${r.employee_min}〜${r.employee_max}人`;
 
 // 案件設定との連携の表示：そのOP・月・案件に設定した件数と、登録後の現在件数
 function ProgressHint({
@@ -114,23 +117,59 @@ export function AcquisitionButton({
     setBlocks((prev) => prev.map((b) => (b.id === blockId ? { ...b, ...patch } : b)));
   }
 
-  function updateRow(blockId: number, idx: number, field: keyof Row, value: string) {
+  function updateRow(blockId: number, idx: number, field: "projectName" | "targetMonth", value: string) {
     setBlocks((prev) =>
       prev.map((b) => {
         if (b.id !== blockId) return b;
         const rows = [...b.rows];
         rows[idx] = { ...rows[idx], [field]: value };
+        // 案件を変えたら、単価条件は選び直す（件数は、1行目のものを引き継ぐ）
         if (field === "projectName") {
-          rows[idx].position = "";
-          rows[idx].employeeCount = "";
+          rows[idx].lines = [{ condition: "", quantity: rows[idx].lines[0]?.quantity ?? "1" }];
         }
         return { ...b, rows };
       })
     );
   }
 
+  function updateLine(blockId: number, idx: number, lineIdx: number, patch: Partial<Line>) {
+    setBlocks((prev) =>
+      prev.map((b) => {
+        if (b.id !== blockId) return b;
+        const rows = [...b.rows];
+        rows[idx] = { ...rows[idx], lines: rows[idx].lines.map((l, i) => (i === lineIdx ? { ...l, ...patch } : l)) };
+        return { ...b, rows };
+      })
+    );
+  }
+
+  function addLine(blockId: number, idx: number) {
+    setBlocks((prev) =>
+      prev.map((b) => {
+        if (b.id !== blockId) return b;
+        const rows = [...b.rows];
+        rows[idx] = { ...rows[idx], lines: [...rows[idx].lines, { ...emptyLine }] };
+        return { ...b, rows };
+      })
+    );
+  }
+
+  function removeLine(blockId: number, idx: number, lineIdx: number) {
+    setBlocks((prev) =>
+      prev.map((b) => {
+        if (b.id !== blockId) return b;
+        const rows = [...b.rows];
+        if (rows[idx].lines.length <= 1) return b;
+        rows[idx] = { ...rows[idx], lines: rows[idx].lines.filter((_, i) => i !== lineIdx) };
+        return { ...b, rows };
+      })
+    );
+  }
+
   function addRow(blockId: number) {
-    setBlocks((prev) => prev.map((b) => (b.id === blockId ? { ...b, rows: [...b.rows, { ...emptyRow }] } : b)));
+    setBlocks((prev) =>
+      prev.map((b) => (b.id === blockId ? { ...b, rows: [...b.rows, { ...emptyRow, lines: [{ ...emptyLine }] }] } : b))
+    );
   }
 
   function removeRow(blockId: number, idx: number) {
@@ -154,25 +193,37 @@ export function AcquisitionButton({
   function resolveRow(row: Row) {
     const month = row.targetMonth || dateMonth;
     const project = projectByName.get(row.projectName);
-    const hasRates = (project?.price_rates?.length ?? 0) > 0;
-    const positionOptions = Array.from(new Set(project?.price_rates?.map((r) => r.position) ?? []));
-    const employeeCountNum = row.employeeCount === "" ? null : Number(row.employeeCount);
-    const matchedRate = hasRates ? findMatchingRate(project, row.position, employeeCountNum) : undefined;
-    // 料金表に当てはまる行があればその単価、無ければデフォルトの単価
-    const fallbackPrice = project ? defaultUnitPrice(project) : 0;
-    const unitPrice = matchedRate ? Number(matchedRate.unit_price) : fallbackPrice > 0 ? fallbackPrice : null;
-    // 税込の単価（売上・獲得金額に使う）
-    const unitPriceIncl =
-      unitPrice === null
-        ? null
-        : matchedRate
-          ? priceInclusive(Number(matchedRate.unit_price), matchedRate.unit_price_incl)
-          : project
-            ? defaultUnitPriceIncl(project)
-            : priceInclusive(unitPrice);
-    const quantityNum = Number(row.quantity) || 0;
-    const quantityValid = Number.isInteger(quantityNum) && quantityNum >= 1;
-    return { month, project, hasRates, positionOptions, matchedRate, unitPrice, unitPriceIncl, quantityNum, quantityValid };
+    const rates = project?.price_rates ?? [];
+    const hasRates = rates.length > 0;
+    const defaultExcl = project ? defaultUnitPrice(project) : 0;
+    const defaultIncl = project ? defaultUnitPriceIncl(project) : 0;
+
+    // 単価条件ごとの行。料金表が無い案件は、デフォルトの単価だけ
+    const lines = row.lines.map((line) => {
+      const condition = hasRates ? line.condition : DEFAULT_CONDITION;
+      const rate = condition === DEFAULT_CONDITION ? undefined : rates.find((r) => r.id === condition);
+      const conditionValid = condition === DEFAULT_CONDITION || !!rate;
+      const unitPrice = rate ? Number(rate.unit_price) : defaultExcl > 0 ? defaultExcl : null;
+      const unitPriceIncl =
+        !conditionValid || unitPrice === null
+          ? null
+          : rate
+            ? priceInclusive(Number(rate.unit_price), rate.unit_price_incl)
+            : defaultIncl;
+      const quantityNum = Number(line.quantity) || 0;
+      const quantityValid = Number.isInteger(quantityNum) && quantityNum >= 1;
+      return {
+        condition,
+        rate,
+        conditionValid,
+        unitPrice: conditionValid ? unitPrice : null,
+        unitPriceIncl,
+        quantityNum,
+        quantityValid,
+      };
+    });
+    const totalQuantity = lines.reduce((sum, l) => sum + (l.quantityValid ? l.quantityNum : 0), 0);
+    return { month, project, hasRates, rates, defaultIncl, lines, totalQuantity };
   }
 
   const resolvedBlocks = blocks.map((b) => ({ block: b, rows: b.rows.map(resolveRow) }));
@@ -180,30 +231,38 @@ export function AcquisitionButton({
     ({ block, rows }) =>
       !!block.staffId &&
       block.rows.every((r) => r.projectName) &&
-      rows.every((r) => r.unitPrice !== null && r.quantityValid && /^\d{4}-\d{2}$/.test(r.month))
+      rows.every(
+        (r) =>
+          /^\d{4}-\d{2}$/.test(r.month) &&
+          r.lines.every((l) => l.conditionValid && l.unitPrice !== null && l.quantityValid)
+      )
   );
   const totalAmount = resolvedBlocks.reduce(
     (sum, { rows }) =>
       sum +
-      rows.reduce((s, r) => s + (r.unitPriceIncl !== null && r.quantityValid ? r.unitPriceIncl * r.quantityNum : 0), 0),
+      rows.reduce(
+        (s, r) =>
+          s + r.lines.reduce((t, l) => t + (l.unitPriceIncl !== null && l.quantityValid ? l.unitPriceIncl * l.quantityNum : 0), 0),
+        0
+      ),
     0
   );
 
+  // 単価条件ごとの行が、それぞれ1件の獲得の登録になる（役職・従業員数は、選んだ料金表の行の条件を入れる）
   const rowsPayload = resolvedBlocks.flatMap(({ block, rows }) =>
-    block.rows.map((row, idx) => {
-      const resolved = rows[idx];
-      return {
+    rows.flatMap((resolved) =>
+      resolved.lines.map((line) => ({
         staff_id: block.staffId,
         target_month: resolved.month,
         project_id: resolved.project?.id ?? "",
-        rate_id: resolved.matchedRate?.id ?? "",
-        position: resolved.hasRates ? row.position : "",
-        employee_count: resolved.hasRates ? row.employeeCount : "",
-        unit_price: resolved.unitPrice ?? "",
-        unit_price_incl: resolved.unitPriceIncl ?? "",
-        quantity: row.quantity,
-      };
-    })
+        rate_id: line.rate?.id ?? "",
+        position: line.rate?.position ?? "",
+        employee_count: line.rate ? String(line.rate.employee_min) : "",
+        unit_price: line.unitPrice ?? "",
+        unit_price_incl: line.unitPriceIncl ?? "",
+        quantity: String(line.quantityNum),
+      }))
+    )
   );
 
   const inputClass =
@@ -289,16 +348,6 @@ export function AcquisitionButton({
                           </option>
                         ))}
                       </select>
-                      <input
-                        type="number"
-                        min={1}
-                        step={1}
-                        required
-                        aria-label="件数"
-                        value={row.quantity}
-                        onChange={(e) => updateRow(block.id, idx, "quantity", e.target.value)}
-                        className={`${inputClass} w-20`}
-                      />
                       {block.rows.length > 1 && (
                         <button
                           type="button"
@@ -324,53 +373,94 @@ export function AcquisitionButton({
                       />
                     </div>
 
-                    {resolved.hasRates && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <select
-                          value={row.position}
-                          onChange={(e) => updateRow(block.id, idx, "position", e.target.value)}
-                          className="rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-slate-500 focus:outline-none"
-                        >
-                          <option value="" disabled>
-                            役職を選択
-                          </option>
-                          {resolved.positionOptions.map((pos) => (
-                            <option key={pos} value={pos}>
-                              {pos}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="number"
-                          min={0}
-                          step={1}
-                          placeholder="従業員数"
-                          value={row.employeeCount}
-                          onChange={(e) => updateRow(block.id, idx, "employeeCount", e.target.value)}
-                          className="rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-slate-500 focus:outline-none"
-                        />
+                    {resolved.project && (
+                      <div className="flex flex-col gap-2">
+                        {row.lines.map((line, lineIdx) => {
+                          const rl = resolved.lines[lineIdx];
+                          // 同じ案件の中で、すでに選んだ単価条件は、他の行では選べないようにする
+                          const taken = new Set(row.lines.filter((_, i) => i !== lineIdx).map((l) => l.condition));
+                          return (
+                            <div key={lineIdx} className="flex flex-col gap-1">
+                              <div className="flex items-center gap-2">
+                                {resolved.hasRates ? (
+                                  <select
+                                    required
+                                    value={line.condition}
+                                    onChange={(e) => updateLine(block.id, idx, lineIdx, { condition: e.target.value })}
+                                    className="min-w-0 flex-1 rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-slate-500 focus:outline-none"
+                                  >
+                                    <option value="" disabled>
+                                      単価条件を選択
+                                    </option>
+                                    {resolved.rates.map((rate) => (
+                                      <option key={rate.id} value={rate.id} disabled={taken.has(rate.id)}>
+                                        {rate.position}（{rangeLabel(rate)}）　{formatCurrency(priceInclusive(Number(rate.unit_price), rate.unit_price_incl))}
+                                      </option>
+                                    ))}
+                                    {resolved.defaultIncl > 0 && (
+                                      <option value={DEFAULT_CONDITION} disabled={taken.has(DEFAULT_CONDITION)}>
+                                        デフォルト単価（条件なし）　{formatCurrency(resolved.defaultIncl)}
+                                      </option>
+                                    )}
+                                  </select>
+                                ) : (
+                                  <p className="min-w-0 flex-1 text-sm text-slate-600">
+                                    デフォルト単価　
+                                    <span className="font-semibold text-slate-800">
+                                      {rl?.unitPriceIncl != null ? formatCurrency(rl.unitPriceIncl) : "未設定"}
+                                    </span>
+                                    <span className="ml-1 text-xs text-slate-400">（税込）</span>
+                                  </p>
+                                )}
+                                <input
+                                  type="number"
+                                  min={1}
+                                  step={1}
+                                  required
+                                  aria-label="件数"
+                                  value={line.quantity}
+                                  onChange={(e) => updateLine(block.id, idx, lineIdx, { quantity: e.target.value })}
+                                  className="w-20 rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-slate-500 focus:outline-none"
+                                />
+                                <span className="text-sm text-slate-500">件</span>
+                                {row.lines.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => removeLine(block.id, idx, lineIdx)}
+                                    className="px-1 text-slate-300 transition-colors hover:text-red-500"
+                                    aria-label="この単価条件を削除"
+                                  >
+                                    ✕
+                                  </button>
+                                )}
+                              </div>
+                              {rl && rl.unitPriceIncl === null && resolved.hasRates && line.condition === "" && (
+                                <p className="text-xs text-slate-400">単価条件を選んでください。</p>
+                              )}
+                              {rl && rl.unitPriceIncl === null && !resolved.hasRates && (
+                                <p className="text-xs text-red-600">
+                                  単価が決まりません。案件一覧でデフォルトの単価を設定してください。
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {resolved.hasRates && (
+                          <button
+                            type="button"
+                            onClick={() => addLine(block.id, idx)}
+                            className="self-start text-xs font-medium text-emerald-700 hover:text-emerald-800"
+                          >
+                            ＋ 単価条件を追加（同じ案件で単価が違うもの）
+                          </button>
+                        )}
                       </div>
                     )}
 
-                    <p className="text-xs text-slate-400">
-                      単価：
-                      <span className="font-semibold text-slate-700">
-                        {resolved.unitPriceIncl !== null ? formatCurrency(resolved.unitPriceIncl) : "未確定"}
-                      </span>
-                      <span className="ml-1">（税込）</span>
-                      {resolved.unitPrice !== null && resolved.hasRates && (
-                        <span className="ml-1">
-                          {resolved.matchedRate ? "（料金表）" : "（デフォルト単価。役職・従業員数が料金表に当てはまりません）"}
-                        </span>
-                      )}
-                      {resolved.unitPrice === null && row.projectName && (
-                        <span className="ml-2 text-red-600">単価が決まりません。案件一覧でデフォルトの単価を設定してください。</span>
-                      )}
-                    </p>
                     {resolved.project && block.staffId && (
                       <ProgressHint
                         info={progress.get(`${resolved.month}|${block.staffId}|${resolved.project.name}`)}
-                        quantity={resolved.quantityValid ? resolved.quantityNum : 0}
+                        quantity={resolved.totalQuantity}
                         month={resolved.month}
                       />
                     )}
